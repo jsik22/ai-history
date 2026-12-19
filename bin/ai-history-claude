@@ -56,27 +56,42 @@ def legacy_pending(archive, sid):
     return row, path
 
 
+def reversed_lines(path, chunk=1 << 20):
+    """Last line first: a long session's transcript reaches hundreds of MB, and
+    this runs under the shared lock, so read back only as far as needed."""
+    with open(path, 'rb') as source:
+        position = source.seek(0, os.SEEK_END)
+        tail = b''
+        while position:
+            size = min(chunk, position)
+            position -= size
+            source.seek(position)
+            tail, *lines = (source.read(size) + tail).split(b'\n')
+            yield from reversed(lines)
+        yield tail
+
+
 def transcript_identity(event, pending, state):
     path = event.get('transcript_path')
     if not path:
         return None
     latest = None
     try:
-        with open(path, encoding='utf-8') as source:
-            for line in source:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if (entry.get('type') == 'user' and entry.get('uuid')
-                        and not entry.get('isMeta') and not entry.get('isSidechain')):
-                    content = entry.get('message', {}).get('content')
-                    if isinstance(content, list):
-                        if any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content):
-                            continue
-                        content = '\n'.join(b.get('text', '') for b in content
-                                            if isinstance(b, dict) and b.get('type') == 'text')
-                    latest = (entry, content)
+        for line in reversed_lines(path):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if (entry.get('type') == 'user' and entry.get('uuid')
+                    and not entry.get('isMeta') and not entry.get('isSidechain')):
+                content = entry.get('message', {}).get('content')
+                if isinstance(content, list):
+                    if any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content):
+                        continue
+                    content = '\n'.join(b.get('text', '') for b in content
+                                        if isinstance(b, dict) and b.get('type') == 'text')
+                latest = (entry, content)
+                break
         if latest:
             entry, content = latest
             if (content == pending['prompt'] and entry.get('sessionId') == pending['sid']

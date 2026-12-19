@@ -261,6 +261,54 @@ class ClaudeReview(unittest.TestCase):
         self.assertIn('(이 턴의 답변 기록 없음)',self.text())
         self.assertNotIn('still running',self.text())
 
+    def module(self):
+        loader=importlib.machinery.SourceFileLoader('claude_review_module',str(COLLECTOR))
+        spec=importlib.util.spec_from_loader(loader.name,loader)
+        module=importlib.util.module_from_spec(spec);loader.exec_module(module)
+        return module
+
+    def test_reversed_lines_matches_forward_read_across_chunk_edges(self):
+        module=self.module()
+        path=Path(self.temp.name)/'lines'
+        for data in (b'',b'one',b'one\n',b'a\nbb\n\nccc\ndddddddddd\ne',b'\n\n'):
+            path.write_bytes(data)
+            for chunk in (1,2,3,4,1<<20):
+                self.assertEqual(list(module.reversed_lines(path,chunk)),data.split(b'\n')[::-1],(data,chunk))
+
+    def test_transcript_identity_reads_only_back_to_latest_user_entry(self):
+        # A long session's transcript reaches hundreds of MB; the hook holds the
+        # shared lock while it looks for the last user entry (issue #4).
+        module=self.module()
+        path=self.fixture(prompt='linked')
+        tail=path.read_bytes()
+        head=b'\xff\xfe not utf-8, must never be decoded\n'+b'x'*200+b'\n'
+        path.write_bytes(head+tail)
+        pending=dict(sid='session123',prompt='linked',ts='2026-09-01 00:00:00')
+        seen=[]
+        lines=module.reversed_lines
+        def tracking(source,chunk=64):
+            for line in lines(source,chunk):
+                seen.append(line);yield line
+        with mock.patch.object(module,'reversed_lines',tracking):
+            identity=module.transcript_identity(dict(transcript_path=str(path)),pending,{})
+        self.assertEqual(identity,'user1')
+        self.assertNotIn(b'x'*200,seen)
+
+    def test_transcript_identity_skips_tool_results_and_meta_after_prompt(self):
+        module=self.module()
+        path=self.fixture(prompt='linked')
+        later=[dict(type='user',uuid='tool1',sessionId='session123',timestamp='2026-09-01T01:02:04Z',
+                    message={'content':[{'type':'tool_result','content':'out'}]}),
+               dict(type='user',uuid='meta1',sessionId='session123',timestamp='2026-09-01T01:02:05Z',isMeta=True,
+                    message={'content':'injected'}),
+               dict(type='user',uuid='side1',sessionId='session123',timestamp='2026-09-01T01:02:06Z',isSidechain=True,
+                    message={'content':'subagent'})]
+        with path.open('a') as out:
+            out.write(''.join(json.dumps(e)+'\n' for e in later)+'not json\n')
+        pending=dict(sid='session123',prompt='linked',ts='2026-09-01 00:00:00')
+        self.assertEqual(module.transcript_identity(dict(transcript_path=str(path)),pending,{}),'user1')
+        self.assertIsNone(module.transcript_identity(dict(transcript_path=str(path)),dict(pending,prompt='other'),{}))
+
 
 if __name__ == '__main__':
     unittest.main()
