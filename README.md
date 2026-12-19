@@ -1,72 +1,67 @@
 # ai-history
 
-Claude Code와 Codex에서 사람이 나눈 **프롬프트와 최종 답변 원문**을 같은 형식으로 저장하고 검색하는 로컬 도구입니다.
+English · [한국어](README.ko.md)
 
-Python 3.9 이상 표준 라이브러리만 사용합니다. 별도 DB·서버·LLM API 호출이나 외부 전송이 없습니다. macOS와 Windows에서 검증했습니다.
+**A verbatim journal of your Claude Code and Codex conversations, kept as plain Markdown on your own machine.**
 
-## 기록 흐름
+Every prompt you send and the final answer to it are appended, word for word, to one file per day. A small command, `aih`, searches those files and prints whole conversation blocks. Both tools write the same format, so one search covers both.
 
-```mermaid
-flowchart TD
-    A[Claude Code 훅] --> C[Claude 수집기]
-    B[Codex 훅] --> D[Codex 수집기]
-    C --> E[이벤트 큐 · 프롬프트 버퍼]
-    D --> E
-    E --> F[공통 저장 계층]
-    G[과거 JSONL 기록] --> H[도구별 과거 변환기]
-    H --> F
-    F --> I[날짜별 Markdown]
-    I --> J[aih 검색 · 조회]
-```
-
-수집기는 도구별 입력 형식과 기록 대상을 판별하고, 받은 이벤트를 먼저 파일에 보관합니다. 공통 저장 계층은 양쪽 도구의 동시 쓰기, 중복 방지, 실패 복구를 담당합니다. 실시간 대화와 과거 기록 모두 같은 Markdown 형식으로 저장하므로 `aih`에서 함께 검색할 수 있습니다.
-
-`aih`는 두 가지 방식으로 씁니다. 사용자가 터미널에서 직접 필요한 내용을 찾아봐도 되고, Claude Code나 Codex에게 이렇게 맡겨도 됩니다.
+- **Verbatim.** No summaries and no embeddings. What you read is what was said.
+- **Plain files.** Open them in any editor, `grep` them, or point a notes app at the folder.
+- **Local only.** No database, no server, no LLM calls, no network access.
+- **Nothing to install besides Python.** Python 3.9 or later, standard library only. Tested on macOS and Windows.
 
 ```text
-aih로 이전 대화 확인해서 작업 이어서 진행해줘
+===== 2026-10-04 12:30:45 | codex | ~/projects/demo | s:12345678 =====
+> How should the retry queue handle a lock timeout?
+Keep the event on disk and let the next hook process it. Nothing is
+dropped, and the order is preserved because the queue is sorted by time.
+
 ```
 
-세션이 바뀌거나 컨텍스트를 비운 뒤에도 사람과 AI가 같은 원문 기록을 보고 흐름과 맥락을 다시 잡습니다. 요약이나 기억에 기대지 않고 실제 주고받은 프롬프트와 답변을 그대로 읽으므로, 사용자와 AI 모두에게 가장 직관적이고 어긋남이 없는 방법입니다.
+## Why keep the raw text
 
-## 구성 요소
+Agents forget when a session ends or the context is cleared. Memory tools answer that with summaries, which are short but lossy, and you cannot check a summary against what was actually said.
 
-| 구성 요소 | 파일 | 역할 |
-|---|---|---|
-| Claude 수집기 | [bin/ai-history-claude](bin/ai-history-claude) | 질문·완료·종료 이벤트 수집, SDK 실행 제외 |
-| Codex 수집기 | [bin/ai-history-codex](bin/ai-history-codex) | 질문·완료·중단·종료 수집, 세션 출처 확인, 과거 변환 엔진 |
-| 공통 저장 모듈 | [bin/ai_history_common.py](bin/ai_history_common.py) | 기록 형식, 공유 잠금, 완료 식별자, 트랜잭션 복구 |
-| 검색 명령 | [bin/aih](bin/aih) | 키워드·프로젝트·날짜·도구별 대화 블록 검색 |
-| Claude 과거 변환기 | [scripts/backfill_claude.py](scripts/backfill_claude.py) | 원본 JSONL의 사용자 UUID와 최종 답변을 연결해 가져오기 |
-| Codex 과거 변환기 | [scripts/backfill_codex.py](scripts/backfill_codex.py) | Codex 수집기의 과거 변환 기능 실행 |
-
-[examples/](examples/)에는 개인 설정을 포함하지 않은 훅 설정 예시가 있고, [tests/](tests/)에는 임시 합성 데이터를 사용하는 회귀 테스트가 있습니다.
-
-## 기술 스택
-
-| 영역 | 구현 |
-|---|---|
-| 언어·의존성 | Python 3.9 이상, 표준 라이브러리만 사용 |
-| 도구 연동 | 명령 실행 훅이 전달하는 stdin JSON |
-| 과거 기록 입력 | Claude Code·Codex의 원본 JSONL |
-| 대화·내부 상태 저장 | 날짜별 Markdown, JSON 이벤트 큐·진행 상태·완료 식별자 |
-| 동시 쓰기 | 양쪽 수집기가 공유하는 `.lockfile`에 커널 잠금 획득(macOS `fcntl.flock`, Windows `msvcrt.locking`); 보유 프로세스가 어떻게 죽든 자동 해제 |
-| 실패 복구 | 트랜잭션 파일, `fsync`, `os.replace`를 이용한 상태 저장 |
-| 중복 방지 | 세션·턴 식별자와 SHA-256 기반 키; Claude는 확인 가능한 원본 UUID와 연결 |
-| 검색 | 정규식으로 블록 경계를 구분하고 문자열 조건으로 검색 |
-| 테스트·CI | `unittest`, 임시 디렉터리, subprocess·동시 실행, GitHub Actions |
-
-디렉터리별 실제 데이터의 역할은 아래 [저장 형식](#저장-형식), 재시도와 복구 동작은 [검증과 복구](#검증과-복구)를 참고하세요.
-
-## 설치
-
-아래 절차대로 직접 설치해도 됩니다. 다만 번거롭다면 저장소를 내려받은 뒤 Claude Code나 Codex에게 그냥 맡기는 편이 낫습니다. 기존 `settings.json`·`config.toml`의 훅을 보존하며 병합하고, 운영체제와 Python 경로에 맞춰 절대 경로를 잡는 일을 AI가 실제 환경을 보고 처리하므로 손으로 할 때보다 오류도 적고 깔끔하게 끝납니다.
+ai-history keeps the source instead. You can read it yourself, and you can hand it to the agent:
 
 ```text
-이 저장소 README대로 ai-history를 설치하고 Claude Code·Codex 훅까지 연결해줘. 기존 설정은 보존해.
+Check our earlier conversation with aih and pick up where we left off.
 ```
 
-직접 설치할 때는 저장소 루트에서 실행합니다. 기존 설치 파일이 있다면 먼저 백업하세요.
+The agent runs `aih`, reads the same words you would, and continues from there.
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/flow-dark.svg">
+  <img src="docs/flow-light.svg" alt="Claude Code and Codex hooks send each prompt and final answer to an event queue. A shared writer appends every turn once to daily Markdown files, which the aih command searches. Earlier sessions are imported from the original JSONL transcripts by the backfill scripts." width="100%">
+</picture>
+
+Each collector knows its own tool's event format and decides what counts as a conversation. It saves the incoming event to disk before doing anything else, so a slow or interrupted hook loses nothing. The shared writer then handles what both tools have in common: writing at the same time, never writing a turn twice, and recovering from a crash. Live turns and imported ones end up in the same format.
+
+<table>
+<tr><th nowrap>Part</th><th>File</th><th>What it does&#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; </th></tr>
+<tr><td nowrap>Claude collector</td><td><a href="bin/ai-history-claude">bin/ai-history-claude</a></td><td>Takes prompt, stop, and session-end events. Skips SDK runs.</td></tr>
+<tr><td nowrap>Codex collector</td><td><a href="bin/ai-history-codex">bin/ai-history-codex</a></td><td>Takes prompt, stop, interrupt, and session-end events. Checks where the session came from. Also holds the Codex backfill engine.</td></tr>
+<tr><td nowrap>Shared writer</td><td><a href="bin/ai_history_common.py">bin/ai_history_common.py</a></td><td>Record format, shared lock, per-turn identity, and transaction recovery.</td></tr>
+<tr><td nowrap>Search command</td><td><a href="bin/aih">bin/aih</a></td><td>Finds conversation blocks by keyword, project, date, and tool.</td></tr>
+<tr><td nowrap>Claude backfill</td><td><a href="scripts/backfill_claude.py">scripts/backfill_claude.py</a></td><td>Imports past turns from the original JSONL, matching each user entry to its final answer.</td></tr>
+<tr><td nowrap>Codex backfill</td><td><a href="scripts/backfill_codex.py">scripts/backfill_codex.py</a></td><td>Runs the backfill engine inside the Codex collector.</td></tr>
+</table>
+
+[examples/](examples/) has hook settings with no personal configuration in them. [tests/](tests/) has regression tests that run on synthetic data in temporary directories.
+
+## Install
+
+The quickest way is to clone the repository and let your agent do it. It can see your real settings files, keep the hooks you already have, and use the right absolute paths for your system.
+
+```text
+Install ai-history following this repository's README and connect the
+Claude Code and Codex hooks. Keep my existing settings.
+```
+
+To install by hand, run this from the repository root. Back up any earlier copy first.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
@@ -75,60 +70,70 @@ chmod 700 "$HOME/.local/bin/aih" "$HOME/.local/bin/ai-history-claude" "$HOME/.lo
 chmod 600 "$HOME/.local/bin/ai_history_common.py"
 ```
 
-`~/.local/bin`을 PATH에 추가하고 `python3 --version`이 3.9 이상인지 확인합니다. 훅 프로세스에서도 Python을 찾을 수 있어야 합니다. 필요하면 설정의 `python3`를 해당 환경의 절대 경로로 지정하세요.
+Add `~/.local/bin` to your PATH and check that `python3 --version` reports 3.9 or later. Hook processes must be able to find Python too. If they cannot, put the absolute path of `python3` in the hook command.
 
 ### Windows
 
-PowerShell에서 저장소 루트로 이동해 실행합니다. `%USERPROFILE%\.local\bin`에 파일을 복사하고 사용자 PATH에 추가하며, 훅에 넣을 명령을 출력합니다.
+In PowerShell, from the repository root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`python --version`이 3.9 이상이어야 합니다. `aih`는 함께 설치되는 `aih.cmd`로 실행되므로 새 터미널(PowerShell·cmd)에서 바로 `aih`를 쓸 수 있습니다. 훅 설정은 [Claude 예시](examples/claude-hooks.windows.json)·[Codex 예시](examples/codex-hooks.windows.toml)의 `<사용자>`를 실제 사용자 이름으로 바꿔 병합합니다. 경로는 cmd·PowerShell·Git Bash 어디서 실행돼도 동작하도록 `/` 구분자의 절대 경로를 사용합니다.
+The script copies the files to `%USERPROFILE%\.local\bin`, adds that folder to your user PATH, and prints the commands to put in your hook settings. `python --version` must report 3.9 or later. `aih` runs through the bundled `aih.cmd`, so it works in a new PowerShell or cmd window.
 
-Windows에는 POSIX 권한이 없으므로 700/600 모드 대신 사용자 프로필 폴더의 ACL로 보호됩니다. 작업 디렉터리는 `~\projects\demo`처럼 원래 구분자를 유지해 기록합니다. `aih` 출력은 콘솔 코드 페이지로 표현할 수 없는 문자를 `?`로 바꾸며, 원문 그대로 받으려면 `PYTHONUTF8=1`을 설정하세요.
+For the hooks, take the [Claude example](examples/claude-hooks.windows.json) or the [Codex example](examples/codex-hooks.windows.toml) and replace `<사용자>` with your Windows user name. The paths are absolute and use `/`, which works from cmd, PowerShell, and Git Bash alike.
+
+Windows has no POSIX file modes, so the records are protected by the access rules of your user profile folder instead. Working directories are recorded with their original separators, as in `~\projects\demo`. `aih` replaces characters the console code page cannot show with `?`. Set `PYTHONUTF8=1` to get the original text.
 
 ### Claude Code
 
-[설정 예시](examples/claude-hooks.json)의 세 이벤트를 `~/.claude/settings.json`의 기존 `hooks`에 병합합니다. 기존 설정 파일 전체를 덮어쓰지 않습니다.
+Merge the three events from the [example settings](examples/claude-hooks.json) into the `hooks` section of `~/.claude/settings.json`. Do not overwrite the file.
 
 ### Codex
 
-[설정 예시](examples/codex-hooks.toml)를 `~/.codex/config.toml`에 병합합니다. 기존 `notify`, 다른 훅, `[hooks.state]`를 보존합니다. 이미 같은 이벤트가 있다면 핸들러를 추가하고 중복 등록은 피하세요.
+Merge the [example settings](examples/codex-hooks.toml) into `~/.codex/config.toml`. Keep your existing `notify`, other hooks, and `[hooks.state]`. If an event is already there, add a handler to it and avoid registering the same one twice.
 
-새 Codex 세션에서 `/hooks`로 명령과 출처를 검토하고 신뢰 처리합니다. 신뢰 우회 플래그는 사용하지 않습니다. 이미 열린 세션의 설정 재로딩은 보장하지 않습니다. [공식 훅 문서](https://learn.chatgpt.com/docs/hooks)
+In a new Codex session, review the command and its source with `/hooks` and mark it trusted. Do not use flags that bypass trust. Sessions that are already open may not reload the settings. See the [official hooks documentation](https://learn.chatgpt.com/docs/hooks).
 
-설치 후에는 평소처럼 대화하면 됩니다. 질문과 해당 턴의 최종 답변을 수집하며, 중단·빈 답변·답변 필드 누락 등은 지정된 문구로 남깁니다. Codex는 원본 세션 메타의 `codex-tui` + `cli`/`vscode`만 허용하고, Claude는 `sdk*` 진입점을 제외합니다.
+After that, just work as usual. Codex sessions are recorded only when they come from the interactive terminal or the VS Code extension. Claude runs started through the SDK are skipped.
 
-## 검색
+## Search
 
 ```sh
-aih                         # 오늘 기록
-aih "검색 문구" 다른키워드   # 각 인자를 모두 포함하는 블록
-aih -t codex -l              # Codex 기록 목록
-aih -p demo -d 2026-10       # 프로젝트·월로 필터
-aih -n 5 -t claude           # 파일 순서상 마지막 5개
+aih                          # everything from today
+aih "retry queue" timeout    # blocks that contain every argument
+aih -t codex -l              # Codex only, headers and first prompt line
+aih -p demo -d 2026-10       # one project, one month
+aih -n 5 -t claude           # the last five Claude blocks
+aih s:12345678               # one session, by the ID in the header
 ```
 
-과거 기록을 추가한 파일은 도구 간 시각순으로 정렬되어 있지 않을 수 있습니다. `-n`은 타임스탬프 재정렬을 하지 않습니다.
+Matching ignores case. `-p` matches part of the working directory, and `-d` is a date prefix such as `2026-10` or `2026-10-04`.
 
-## 저장 형식
+Imported records may not be in time order across tools within a file, and `-n` takes the last blocks in file order without re-sorting them.
 
-기본 위치는 `~/.ai_history/YYYY-MM/YYYY-MM-DD.md`입니다. 날짜는 질문을 보낸 **로컬 시각** 기준입니다.
+The help text of `aih` and the markers below are currently written in Korean.
 
-```text
-===== 2026-10-04 12:30:45 | codex | ~/projects/demo | s:12345678 =====
-> 사용자 질문
-최종 답변 원문
+## Storage format
 
-```
+Records go to `~/.ai_history/YYYY-MM/YYYY-MM-DD.md`. The date is the **local time** the prompt was sent. Each block is a header line, the prompt with `> ` before every line, then the final answer exactly as it was given.
 
-`.pending/`에는 입력 이벤트와 진행 중인 프롬프트, `.claude-state/`·`.codex-state/`에는 완료 식별자와 복구용 트랜잭션이 있습니다. `.lockfile`은 공유 쓰기 잠금(커널 flock), `.errors`는 수집 오류 로그입니다. 기록 디렉터리는 700, 데이터 파일은 600 권한을 사용합니다.
+When there is no ordinary answer to store, a fixed marker is written in its place:
 
-## 과거 기록 가져오기
+<table>
+<tr><th nowrap>Marker</th><th>Meaning&#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; </th></tr>
+<tr><td nowrap>(이어서)</td><td>Shown as the prompt. The assistant finished again with no new prompt, so this block continues the one before.</td></tr>
+<tr><td nowrap>(이 턴의 답변 기록 없음)</td><td>No answer arrived for this prompt before the next one. If you sent a message while the assistant was still working, its answer is in the next block of the same session.</td></tr>
+<tr><td nowrap>(텍스트 답변 없음)</td><td>The turn ended without a text answer.</td></tr>
+<tr><td nowrap>(답변 필드 없음 …)</td><td>The hook event did not carry the answer field.</td></tr>
+</table>
 
-기본은 읽기 전용 사전 검사이며 `--apply`를 붙여야 반영합니다.
+Next to the Markdown files, `.pending/` holds incoming events and prompts still waiting for their answer, and `.claude-state/` and `.codex-state/` hold per-turn markers and the recovery transaction. `.lockfile` is the shared write lock and `.errors` is the collectors' error log. Directories are created with mode 700 and data files with 600.
+
+## Import earlier sessions
+
+Both scripts only report what they would do unless you add `--apply`.
 
 ```sh
 python3 scripts/backfill_codex.py
@@ -136,35 +141,54 @@ python3 scripts/backfill_codex.py --apply
 
 python3 scripts/backfill_claude.py
 python3 scripts/backfill_claude.py --apply
-# 출력 경로와 로컬 기준시각도 지정 가능
+# an output path and a local cutoff time can be given too
 python3 scripts/backfill_claude.py /path/to/archive "2026-10-04 00:00:00"
 ```
 
-현재 진행 중인 턴은 완료 전에 확정하지 않습니다. Claude의 기존 변환 기록과 원본 UUID의 대응이 모호하면 적용을 거부합니다. 완료 식별자 파일을 삭제하면 재실행 중복 방지가 깨질 수 있습니다.
+A turn that is still in progress is left alone until it finishes. If an existing record cannot be matched to exactly one user entry in the Claude transcript, the import refuses to apply. Deleting the per-turn marker files can make a later run write duplicates.
 
-## 검증과 복구
+## Checks and recovery
 
 ```sh
 python3 -m unittest discover -s tests -v
 ai-history-codex --drain
 ```
 
-Windows에서는 테스트 전에 `$env:PYTHONUTF8 = '1'`을 설정합니다(테스트가 출력·픽스처를 UTF-8로 읽기 때문이며 수집기·`aih` 자체에는 필요 없습니다). 테스트는 저장소 안의 코드를 대상으로 하며 실제 대화를 사용하지 않습니다. macOS·Windows의 Python 3.9·3.14에서 정상 처리, 장애 복구, 원문 보존, 동시 쓰기와 재가져오기를 검증합니다.
+The tests run against the code in the repository and never touch real conversations. They cover normal recording, crash recovery, byte-exact text, concurrent writers, and repeated imports, on Python 3.9 and 3.14 for macOS and Windows. On Windows, set `$env:PYTHONUTF8 = '1'` before running them. The collectors and `aih` do not need it.
 
-Codex 훅은 2.5초 작업 예산을 사용합니다. 큐에 남은 이벤트는 후속 훅 또는 `--drain`으로 재처리합니다. `--drain`은 미처리 이벤트가 남으면 종료 코드 1을 반환합니다. Claude의 보류 이벤트는 다음 훅에서 재시도합니다.
+If a hook cannot finish, its event stays in the queue and the next hook processes it. For Codex, `--drain` does that on demand and exits with code 1 if anything is left. The Codex hook gives itself 2.5 seconds per run.
 
-잠금은 커널 flock이므로 SIGKILL·재부팅 뒤에도 남지 않습니다(이전 버전의 `.lock/` 디렉터리가 남아 있으면 자동 제거). `aih`는 실행할 때마다 큐에 10분 이상 머문 이벤트와 최근 24시간 훅 오류를 stderr로 경고하므로 수집 중단이 조용히 지나가지 않습니다. Codex가 대본을 끝내 남기지 않는 세션(내부 자동 세션 등)의 이벤트는 24시간 뒤 `.pending/codex-dropped/`로 옮깁니다. 기존 바이트와 맞지 않는 트랜잭션은 데이터를 덮어쓰지 않고 보존합니다.
+Every time `aih` runs, it warns on stderr about events that have waited in the queue for more than ten minutes and about hook errors from the last 24 hours, so a collector that has stopped working does not go unnoticed.
 
-| 환경변수 | 용도 |
-|---|---|
-| `AI_HISTORY_DIR` | 저장·검색 위치 변경; 테스트에서는 임시 경로 사용 |
-| `AI_HISTORY_CODEX_SESSIONS` | Codex 원본 JSONL 위치 변경 |
-| `AI_HISTORY_CLAUDE_PROJECTS` | Claude 과거 변환 원본 위치 변경 |
+Events from Codex sessions that never produce a transcript, such as internal automatic sessions, are moved to `.pending/codex-dropped/` after 24 hours. A recovery transaction that does not match the bytes already in the file is kept for inspection, and the file is not overwritten.
 
-## 저장소 범위
+<table>
+<tr><th nowrap>Area</th><th>How&#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; </th></tr>
+<tr><td nowrap>Language</td><td>Python 3.9 or later, standard library only.</td></tr>
+<tr><td nowrap>Integration</td><td>Command hooks that receive one JSON event on stdin.</td></tr>
+<tr><td nowrap>Storage</td><td>Daily Markdown for conversations. JSON files for the event queue, in-progress prompts, and per-turn markers.</td></tr>
+<tr><td nowrap>Concurrent writes</td><td>Both collectors take a kernel lock on one <code>.lockfile</code> (<code>fcntl.flock</code> on macOS, <code>msvcrt.locking</code> on Windows). The OS releases it however the holder dies.</td></tr>
+<tr><td nowrap>Crash safety</td><td>A transaction file, <code>fsync</code>, and <code>os.replace</code>. An append that was cut short is finished on the next run.</td></tr>
+<tr><td nowrap>No duplicates</td><td>A SHA-256 key over the session and turn IDs. Claude turns are tied to the user entry UUID in the transcript when it can be confirmed.</td></tr>
+<tr><td nowrap>Search</td><td>A regular expression finds block boundaries; filters are plain substring matches.</td></tr>
+<tr><td nowrap>Tests</td><td><code>unittest</code> with temporary directories, subprocesses, and concurrent writers. GitHub Actions runs them on macOS and Windows.</td></tr>
+</table>
 
-이 저장소는 코드·테스트·설정 예시만 관리합니다. 실제 대화, 진단 덤프, 완료 상태, 개인 설정·인증 정보·백업은 포함하지 않습니다. 대화 기록에는 사용자가 붙여넣은 민감한 원문이 있을 수 있으므로 외부 업로드나 동기화 위치로 옮기지 마세요.
+<table>
+<tr><th nowrap>Variable</th><th>Purpose&#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; &#12288; </th></tr>
+<tr><td nowrap>AI_HISTORY_DIR</td><td>Where records are stored and searched. Tests point it at a temporary path.</td></tr>
+<tr><td nowrap>AI_HISTORY_CODEX_SESSIONS</td><td>Where the original Codex JSONL lives.</td></tr>
+<tr><td nowrap>AI_HISTORY_CLAUDE_PROJECTS</td><td>Where the Claude backfill reads original transcripts from.</td></tr>
+</table>
 
-## 라이선스
+## Privacy
 
-[MIT 라이선스](LICENSE)를 따릅니다. 저작권 표시와 라이선스 문구를 유지하면 사용·수정·재배포·상업적 이용이 가능합니다. 소프트웨어는 보증 없이 제공됩니다.
+Everything stays under `~/.ai_history` on your machine. The collectors and `aih` make no network connections.
+
+The records are the raw text of your conversations, so anything you pasted into a prompt is in them, including keys and tokens. Do not put the folder in a synced or shared location, and do not upload it. To remove records, delete the files.
+
+This repository contains code, tests, and example settings only. It holds no conversations, state files, personal settings, or credentials.
+
+## License
+
+[MIT](LICENSE). You may use, modify, redistribute, and sell it as long as the copyright and license notice are kept. The software comes with no warranty.
